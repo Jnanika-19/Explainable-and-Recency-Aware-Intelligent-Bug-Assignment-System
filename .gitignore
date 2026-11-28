@@ -1,3 +1,4 @@
+
 # Python bytecode and caches
 __pycache__/
 *.py[cod]
@@ -8,6 +9,8 @@ htmlcov/
 
 # Virtual environments and local configuration
 .venv/
+.venv-sbert/
+.venv313/
 venv/
 env/
 ENV/
@@ -15,16 +18,20 @@ ENV/
 .env.*
 !.env.example
 
+# Editor settings
+.vscode/
+
 # Jupyter checkpoints
 .ipynb_checkpoints/
 
-# Temporary files and logs
+# Temporary files, logs, and backups
 *.tmp
 *.temp
 *.swp
 *.swo
 *~
 *.log
+*.bak
 
 # Build and packaging output
 build/
@@ -45,49 +52,32 @@ dist/
 mlruns/
 checkpoints/
 
-# Large raw datasets: keep directory placeholders, never dataset contents
+# Local database files
+*.sqlite
+*.sqlite3
+*.db
+
+# Large raw data directory
 /data/raw/*
-
-
-# Large datasets
-dataset/raw/*
-dataset/processed/*
-
-# Keep directory placeholders
-!dataset/raw/.gitkeep
-!dataset/processed/.gitkeep
-
-# Keep small sample datasets
-!dataset/sample/
-!dataset/sample/**
-
-# Existing data directory placeholder
 !/data/raw/.gitkeep
 
-# Python virtual environments
-.venv/
-.venv-sbert/
-__pycache__/
-*.py[cod]
-
-# Python virtual environments
-.venv/
-.venv-sbert/
-venv/
-
-# Large processed datasets
+# Large JDT and other datasets
+dataset/raw/*
 dataset/processed/*
+dataset/external/*
 
-# Keep folder placeholders
-!dataset/processed/.gitkeep
+# Preserve dataset folder placeholders
 !dataset/raw/.gitkeep
+!dataset/processed/.gitkeep
 
-# Keep small sample datasets
+# Preserve small sample datasets
 !dataset/sample/
 !dataset/sample/**
-# Allow dataset documentation, but keep processed data private
+
+# Allow Member 1 dataset documentation only
 !dataset/processed/member1_dataset_files/
 dataset/processed/member1_dataset_files/*
 !dataset/processed/member1_dataset_files/README.md
 
-dataset/external/*
+# Member 2 handoff package
+ml_model/exports/member3_handoff/
