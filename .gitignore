@@ -1,3 +1,4 @@
+
 # Python bytecode and caches
 __pycache__/
 *.py[cod]
@@ -8,6 +9,8 @@ htmlcov/
 
 # Virtual environments and local configuration
 .venv/
+.venv-sbert/
+.venv313/
 venv/
 env/
 ENV/
@@ -15,16 +18,20 @@ ENV/
 .env.*
 !.env.example
 
+# Editor settings
+.vscode/
+
 # Jupyter checkpoints
 .ipynb_checkpoints/
 
-# Temporary files and logs
+# Temporary files, logs, and backups
 *.tmp
 *.temp
 *.swp
 *.swo
 *~
 *.log
+*.bak
 
 # Build and packaging output
 build/
@@ -45,33 +52,32 @@ dist/
 mlruns/
 checkpoints/
 
-# SQLite database files
+# Local database files
 *.sqlite
 *.sqlite3
 *.db
 
-# Large raw datasets: keep directory placeholders
+# Large raw data directory
 /data/raw/*
 !/data/raw/.gitkeep
 
-# Large datasets
+# Large JDT and other datasets
 dataset/raw/*
 dataset/processed/*
+dataset/external/*
 
-# Keep directory placeholders
+# Preserve dataset folder placeholders
 !dataset/raw/.gitkeep
 !dataset/processed/.gitkeep
 
-# Keep small sample datasets
+# Preserve small sample datasets
 !dataset/sample/
 !dataset/sample/**
 
+# Allow Member 1 dataset documentation only
+!dataset/processed/member1_dataset_files/
+dataset/processed/member1_dataset_files/*
+!dataset/processed/member1_dataset_files/README.md
+
 # Member 2 handoff package
 ml_model/exports/member3_handoff/
-
-# Local virtual environments and editor settings
-.venv313/
-.vscode/
-
-# Local backup files
-*.bak
