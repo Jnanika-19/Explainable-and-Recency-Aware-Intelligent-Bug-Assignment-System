@@ -1,7 +1,9 @@
+
 """Evidence-aware confidence estimation for developer recommendations.
 
 Confidence is a transparent heuristic indicator, not a calibrated
-probability. It combines ranking separation with historical evidence.
+probability. It combines ranking separation with historical evidence
+and provides explanations for recommendation support and manual review.
 """
 
 from __future__ import annotations
@@ -50,19 +52,18 @@ def _strength(count: int, cap: int) -> float:
 
 
 def _get_evidence_strength(item: Mapping[str, Any]) -> dict[str, Any]:
-    """Calculate evidence strength from Member 2's recommendation output."""
+    """Calculate evidence strength from recommendation output."""
 
     evidence = item.get("evidence") or {}
 
     if not isinstance(evidence, Mapping):
         raise ValueError("Recommendation evidence must be a mapping.")
 
-    # Member 2's documented evidence fields.
     historical_count = evidence.get("historical_verified_bug_count")
     component_count = evidence.get("verified_component_assignment_count")
     similar_count = evidence.get("similar_bug_count", 0)
 
-    # Compatibility with older Member 3 evidence fields.
+    # Compatibility with older evidence fields.
     if historical_count is None:
         old_component = _count(
             evidence.get("component_experience", 0),
@@ -118,8 +119,196 @@ def _get_evidence_strength(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _supporting_reasons(
+    item: Mapping[str, Any],
+    evidence_details: Mapping[str, Any],
+    margin: float | None,
+) -> list[str]:
+    """Generate positive and factual evidence supporting the recommendation."""
+
+    evidence = item.get("evidence") or {}
+    reasons = []
+
+    history_count = evidence_details["historical_bug_count"]
+    component_count = evidence_details["component_assignment_count"]
+    similar_count = evidence_details["similar_bug_count"]
+
+    if history_count > 0:
+        if evidence.get("historical_verified_bug_count") is not None:
+            reasons.append(
+                f"The developer has {history_count} verified historical "
+                f"bug assignment(s)."
+            )
+        else:
+            reasons.append(
+                f"The developer has {history_count} historical "
+                f"experience record(s)."
+            )
+
+    if component_count > 0:
+        component = evidence.get("component")
+
+        if component:
+            reasons.append(
+                f"The developer has {component_count} recorded assignment(s) "
+                f"for the {component} component."
+            )
+        else:
+            reasons.append(
+                f"The developer has {component_count} recorded "
+                "component assignment(s)."
+            )
+
+    if similar_count > 0:
+        reasons.append(
+            f"Similar-bug evidence includes {similar_count} related "
+            "bug record(s)."
+        )
+
+    # Explain ranking separation without treating it as a probability.
+    if margin is not None and margin >= MARGIN_SATURATION:
+        reasons.append(
+            f"The leading developer has a clear score margin "
+            f"of {margin:.4f} over the next candidate."
+        )
+
+    # Describe global recency evidence when available.
+    raw_days = evidence.get("days_since_last_activity")
+
+    if raw_days is not None and raw_days != "":
+        try:
+            days = float(raw_days)
+
+            if math.isfinite(days) and days >= 0:
+                display_days = (
+                    int(days) if days.is_integer() else round(days, 2)
+                )
+
+                reasons.append(
+                    f"The latest recorded global developer activity "
+                    f"was {display_days} day(s) before prediction."
+                )
+        except (TypeError, ValueError):
+            pass
+
+    # State whether workload evidence was available.
+    if evidence.get("workload_evidence_available") is True:
+        workload_count = evidence.get("workload_assignment_count")
+
+        if workload_count is not None:
+            reasons.append(
+                f"Historical assignment activity was available "
+                f"for workload estimation, with {workload_count} "
+                "recorded assignment(s) in the observation window."
+            )
+        else:
+            reasons.append(
+                "Historical assignment evidence was available "
+                "for workload estimation."
+            )
+
+    return reasons
+
+
+def _manual_review_reasons(
+     confidence_score: float,
+    margin: float | None,
+    is_cold_start: bool,
+    has_no_historical_evidence: bool,
+    evidence_strength: float,
+    additional_evidence_required: bool,
+) -> list[str]:
+    """Explain the conditions that require human review."""
+
+    reasons = []
+
+    if confidence_score < 0.45:
+        reasons.append(
+            "The combined heuristic confidence score is below "
+            "the medium-confidence threshold."
+        )
+
+    if margin is None:
+        reasons.append(
+            "Only one candidate is available, so ranking "
+            "separation cannot be assessed."
+        )
+
+    if is_cold_start:
+        reasons.append(
+            "The leading developer has no verified historical "
+            "assignment history."
+        )
+
+    elif has_no_historical_evidence:
+        reasons.append(
+            "No verified historical bug evidence is available."
+        )
+
+    if evidence_strength < 0.40:
+        reasons.append(
+            "Historical supporting evidence strength is below 0.40."
+        )
+
+    if additional_evidence_required:
+        reasons.append(
+            "The cold-start assessment indicates that additional "
+            "evidence is required."
+        )
+
+    return reasons
+
+
+def _explanation_summary(
+    level: str,
+    supporting_reasons: list[str],
+    manual_review_reasons: list[str],
+    workload_available: bool | None,
+) -> str:
+    """Create a readable summary of the confidence assessment."""
+
+    if manual_review_reasons:
+        summary = (
+            f"The recommendation has {level} heuristic confidence "
+            "and requires human review."
+        )
+    else:
+        summary = (
+            f"The recommendation has {level} heuristic confidence "
+            "and does not currently require manual review."
+        )
+
+    if supporting_reasons:
+        summary += (
+            " Supporting evidence: "
+            + " ".join(supporting_reasons)
+        )
+    else:
+        summary += (
+            " Strong supporting historical evidence is not available."
+        )
+
+    if workload_available is False:
+        summary += (
+            " Workload evidence was unavailable, so the final scoring "
+            "module used its configured neutral workload fallback."
+        )
+
+    if manual_review_reasons:
+        summary += (
+            " Review considerations: "
+            + " ".join(manual_review_reasons)
+        )
+
+    summary += (
+        " Confidence is a heuristic indicator, not a calibrated probability."
+    )
+
+    return summary
+
+
 def add_confidence(result: dict) -> dict:
-    """Attach a heuristic confidence indicator to recommendations."""
+    """Attach confidence scores and evidence-based explanations."""
 
     if not isinstance(result, dict):
         raise ValueError("Result must be a dictionary.")
@@ -141,6 +330,14 @@ def add_confidence(result: dict) -> dict:
             "reasons": [
                 "No developer recommendations were generated."
             ],
+            "supporting_reasons": [],
+            "manual_review_reasons": [
+                "No developer recommendations are available for review."
+            ],
+            "explanation_summary": (
+                "No developer recommendations were generated. "
+                "Manual review is required."
+            ),
             "note": "Heuristic indicator; not a calibrated probability.",
         }
 
@@ -204,21 +401,19 @@ def add_confidence(result: dict) -> dict:
         separation_score = 0.0
 
     # Calculate supporting historical evidence.
-    evidence_details = _get_evidence_strength(
-        top_developer
-    )
+    evidence_details = _get_evidence_strength(top_developer)
 
     evidence_strength = evidence_details[
         "evidence_strength_score"
     ]
 
-    # Combine ranking separation and evidence strength.
+    # Preserve the existing confidence formula.
     confidence_score = (
         0.50 * separation_score
         + 0.50 * evidence_strength
     )
 
-    # Initial confidence thresholds.
+    # Preserve the existing confidence thresholds.
     if confidence_score >= 0.75:
         level = "high"
     elif confidence_score >= 0.45:
@@ -226,21 +421,41 @@ def add_confidence(result: dict) -> dict:
     else:
         level = "low"
 
-    # Identify cold-start and unsupported candidates.
-    is_cold_start = bool(
-        top_developer.get("cold_start", False)
+    evidence = top_developer.get("evidence") or {}
+
+    # Recognise both the recommender's cold_start flag
+    # and the detailed Member 3 history assessment.
+    history_status = top_developer.get(
+        "history_status",
+        evidence.get("history_status")
+    )
+
+    is_cold_start = (
+        bool(top_developer.get("cold_start", False))
+        or history_status == "no_assignment_history"
     )
 
     has_no_historical_evidence = (
         evidence_details["historical_bug_count"] == 0
     )
 
-    # A large ranking margin alone must not create
-    # confidence when verified historical evidence is absent.
-    if is_cold_start or has_no_historical_evidence:
+    additional_evidence_required = bool(
+        top_developer.get(
+            "additional_evidence_required",
+            evidence.get("additional_evidence_required", False)
+        )
+    )
+
+    # Cold-start or unsupported candidates must not receive
+    # high or medium confidence based only on ranking margins.
+    if (
+        is_cold_start
+        or has_no_historical_evidence
+        or additional_evidence_required
+    ):
         level = "low"
 
-    # Generate evidence-based confidence reasons.
+    # Preserve the existing confidence diagnostic reasons.
     reasons = []
 
     if margin is None:
@@ -270,13 +485,44 @@ def add_confidence(result: dict) -> dict:
             "No verified historical bug evidence is available."
         )
 
-    # Decide whether manual review is required.
+    if additional_evidence_required:
+        reasons.append(
+            "Additional evidence is required by the cold-start assessment."
+        )
+
     manual_review = (
         level == "low"
         or margin is None
         or is_cold_start
         or has_no_historical_evidence
         or evidence_strength < 0.40
+        or additional_evidence_required
+    )
+
+    supporting_reasons = _supporting_reasons(
+        top_developer,
+        evidence_details,
+        margin
+    )
+
+    manual_review_reasons = _manual_review_reasons(
+       confidence_score,
+        margin,
+        is_cold_start,
+        has_no_historical_evidence,
+        evidence_strength,
+        additional_evidence_required,
+    )
+
+    workload_available = evidence.get(
+        "workload_evidence_available"
+    )
+
+    explanation_summary = _explanation_summary(
+        level,
+        supporting_reasons,
+        manual_review_reasons,
+        workload_available
     )
 
     result["confidence"] = {
@@ -299,7 +545,13 @@ def add_confidence(result: dict) -> dict:
 
         "manual_review_required": bool(manual_review),
 
+        # Existing confidence diagnostic reasons.
         "reasons": reasons,
+
+        # New explainability fields.
+        "supporting_reasons": supporting_reasons,
+        "manual_review_reasons": manual_review_reasons,
+        "explanation_summary": explanation_summary,
 
         "formula": (
             "0.50 * ranking_separation_score + "
