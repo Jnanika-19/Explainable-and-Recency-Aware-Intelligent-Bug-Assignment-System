@@ -1,5 +1,4 @@
 
-
 from datetime import datetime, date, time, timezone
 import math
 
@@ -8,8 +7,9 @@ import math
 UTC = timezone.utc
 
 
-# Provisional half-life selected from dataset distribution analysis.
-# This value will be validated during final recommendation evaluation.
+# Distribution-informed provisional half-life.
+# Training-only candidate-feature distribution:
+# 75th percentile of elapsed activity days was approximately 1064 days.
 DEFAULT_HALF_LIFE_DAYS = 1095
 
 
@@ -58,6 +58,97 @@ def parse_timestamp(value):
     return timestamp.astimezone(UTC)
 
 
+def _validate_half_life(half_life_days):
+    """Validate and convert the half-life into a positive float."""
+
+    if isinstance(half_life_days, bool):
+        raise ValueError("Half-life must be a positive number")
+
+    try:
+        half_life_days = float(half_life_days)
+
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            "Half-life must be a positive number"
+        ) from error
+
+    if not math.isfinite(half_life_days) or half_life_days <= 0:
+        raise ValueError(
+            "Half-life must be a positive number"
+        )
+
+    return half_life_days
+
+
+def _validate_elapsed_days(days_since_activity):
+    """Validate and convert elapsed days into a non-negative float."""
+
+    if isinstance(days_since_activity, bool):
+        raise ValueError("Elapsed days must be non-negative")
+
+    try:
+        days = float(days_since_activity)
+
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            "Elapsed days must be a non-negative number"
+        ) from error
+
+    if not math.isfinite(days) or days < 0:
+        raise ValueError(
+            "Elapsed days must be a finite non-negative number"
+        )
+
+    return days
+
+
+def _calculate_score_from_validated_days(
+    days_since_activity,
+    half_life_days
+):
+    """Calculate exponential decay using validated inputs."""
+
+    return math.pow(
+        2,
+        -days_since_activity / half_life_days
+    )
+
+
+def calculate_recency_score_from_days(
+    days_since_activity,
+    half_life_days=DEFAULT_HALF_LIFE_DAYS
+):
+    """
+    Calculate global developer recency directly from elapsed days.
+
+    This function supports Member 3 integration with Member 2's
+    recommendation output, which already contains
+    days_since_last_activity.
+
+    Formula:
+        R = 2 ^ (-d / H)
+
+    Where:
+        R = Recency score
+        d = Days since last activity
+        H = Half-life in days
+
+    Returns:
+        A floating-point recency score between 0 and 1.
+
+    Missing historical activity must be represented as None
+    by the caller, not passed as zero elapsed days.
+    """
+
+    days = _validate_elapsed_days(days_since_activity)
+    half_life = _validate_half_life(half_life_days)
+
+    return _calculate_score_from_validated_days(
+        days,
+        half_life
+    )
+
+
 def calculate_recency_score(
     last_activity,
     reference_date,
@@ -80,21 +171,7 @@ def calculate_recency_score(
     """
 
     # Validate half-life.
-    if isinstance(half_life_days, bool):
-        raise ValueError("Half-life must be a positive number")
-
-    try:
-        half_life_days = float(half_life_days)
-
-    except (TypeError, ValueError) as error:
-        raise ValueError(
-            "Half-life must be a positive number"
-        ) from error
-
-    if not math.isfinite(half_life_days) or half_life_days <= 0:
-        raise ValueError(
-            "Half-life must be a positive number"
-        )
+    half_life = _validate_half_life(half_life_days)
 
     # Convert timestamps into UTC.
     last_timestamp = parse_timestamp(last_activity)
@@ -115,13 +192,10 @@ def calculate_recency_score(
     days_since_activity = time_difference / 86400
 
     # Calculate exponential decay score.
-    score = math.pow(
-        2,
-        -days_since_activity / half_life_days
+    return _calculate_score_from_validated_days(
+        days_since_activity,
+        half_life
     )
-
-    # Preserve full numerical precision.
-    return score
 
 
 def get_developer_recency(
@@ -133,13 +207,16 @@ def get_developer_recency(
     Find the latest eligible historical activity
     and calculate its recency score.
 
-    Future activities are excluded.
+    Future activities and activities at the prediction timestamp
+    are excluded.
 
     Returns None when no historical activity exists.
 
     The caller must exclude the target bug's own
     assignment event before passing activity dates.
     """
+
+    half_life = _validate_half_life(half_life_days)
 
     if activity_dates is None:
         return None
@@ -152,7 +229,7 @@ def get_developer_recency(
 
         activity_timestamp = parse_timestamp(activity)
 
-        # Include only activities at or before prediction time.
+        # Include only activities strictly before prediction time.
         if activity_timestamp < reference_timestamp:
             valid_timestamps.append(activity_timestamp)
 
@@ -171,10 +248,9 @@ def get_developer_recency(
     days_since_activity = time_difference / 86400
 
     # Calculate recency score.
-    score = calculate_recency_score(
-        latest_activity,
-        reference_timestamp,
-        half_life_days
+    score = calculate_recency_score_from_days(
+        days_since_activity,
+        half_life
     )
 
     return {
@@ -205,6 +281,8 @@ def get_all_developer_recency(
     When candidate_developers is supplied, only those
     developers are included in the result.
     """
+
+    half_life = _validate_half_life(half_life_days)
 
     # Convert prediction timestamp into UTC.
     reference_timestamp = parse_timestamp(reference_date)
@@ -237,7 +315,7 @@ def get_all_developer_recency(
             event["label_event_time"]
         )
 
-        # Exclude future assignment events.
+        # Exclude future and same-time assignment events.
         if activity_timestamp >= reference_timestamp:
             continue
 
@@ -289,10 +367,9 @@ def get_all_developer_recency(
         days_since_activity = time_difference / 86400
 
         # Calculate recency score.
-        score = calculate_recency_score(
-            latest_activity,
-            reference_timestamp,
-            half_life_days
+        score = calculate_recency_score_from_days(
+            days_since_activity,
+            half_life
         )
 
         results[developer] = {

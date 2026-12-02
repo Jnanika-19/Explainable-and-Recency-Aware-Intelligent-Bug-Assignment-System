@@ -1,10 +1,16 @@
-"""Member 3 final scoring: ML ranking with workload adjustment."""
+
+"""Member 3 final scoring: ML ranking with workload and recency evidence."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
 from typing import Any
+
+from scoring_engine.recency.recency_calculator import (
+    DEFAULT_HALF_LIFE_DAYS,
+    calculate_recency_score_from_days,
+)
 
 
 MODEL_WEIGHT = 0.90
@@ -14,6 +20,7 @@ NEUTRAL_WORKLOAD_SCORE = 0.50
 
 def _finite_number(value: Any, field_name: str) -> float:
     """Validate and convert a value into a finite number."""
+
     if isinstance(value, bool):
         raise ValueError(f"{field_name} must be a finite number.")
 
@@ -48,7 +55,9 @@ def _normalise_model_margins(scores: list[float]) -> list[float]:
     ]
 
 
-def _workload_signal(value: Any) -> tuple[float, int | None, bool, str]:
+def _workload_signal(
+    value: Any
+) -> tuple[float, int | None, bool, str]:
     """Extract workload suitability and evidence availability."""
 
     if value is None:
@@ -141,6 +150,7 @@ def _workload_signal(value: Any) -> tuple[float, int | None, bool, str]:
             )
 
         count = int(count_number)
+
         has_activity = value.get(
             "has_recent_assignments",
             count > 0
@@ -176,6 +186,59 @@ def _workload_signal(value: Any) -> tuple[float, int | None, bool, str]:
     )
 
 
+def _add_global_recency_evidence(
+    evidence: dict[str, Any]
+) -> None:
+    """
+    Add Member 3 global recency to recommendation evidence.
+
+    The score is calculated from Member 2's
+    days_since_last_activity field.
+
+    This is an explanatory signal only. It is not added
+    again to the final ranking formula because Member 2's
+    ML model already incorporates global and component
+    recency information.
+    """
+
+    elapsed_days = evidence.get("days_since_last_activity")
+
+    # Missing historical activity must not be treated as
+    # zero days or as a perfectly recent developer.
+    if elapsed_days is None or elapsed_days == "":
+        global_recency_score = None
+        global_recency_available = False
+
+    else:
+        global_recency_score = calculate_recency_score_from_days(
+            elapsed_days,
+            DEFAULT_HALF_LIFE_DAYS
+        )
+
+        global_recency_available = True
+
+    evidence["global_recency_score_member3"] = (
+        global_recency_score
+    )
+
+    evidence["global_recency_half_life_days"] = (
+        DEFAULT_HALF_LIFE_DAYS
+    )
+
+    evidence["global_recency_evidence_available"] = (
+        global_recency_available
+    )
+
+    evidence["global_recency_method"] = (
+        "2 ** (-days_since_last_activity / half_life_days)"
+    )
+
+    evidence["global_recency_scope"] = (
+        "Overall developer activity; distinct from "
+        "Member 2 component-specific recency."
+    )
+
+
 def apply_intelligent_scoring(
     result: dict,
     bug: dict,
@@ -183,11 +246,19 @@ def apply_intelligent_scoring(
     top_k: int = 5,
 ) -> dict:
     """
-    Combine Member 2 ML ranking with Member 3 workload scoring.
+    Combine Member 2 ML ranking with Member 3 workload scoring
+    and global recency evidence.
 
     Expertise, recency and similar-bug evidence are already
     represented in Member 2's ML model. They are not counted
-    a second time here.
+    a second time in the final ranking formula.
+
+    Member 3's global recency score is attached to evidence
+    for explainability but does not change the final score.
+
+    Final formula:
+        0.90 * normalized ML rank
+        + 0.10 * workload suitability
     """
 
     if not isinstance(result, dict):
@@ -209,19 +280,30 @@ def apply_intelligent_scoring(
     if not isinstance(recommendations, list):
         raise ValueError("Recommendations must be a list.")
 
+    # Handle an empty recommendation list.
     if not recommendations:
         updated_result = dict(result)
+
         updated_result["recommendations"] = []
+
         updated_result["scoring_method"] = (
             "member3_ml_margin_plus_workload_v2"
         )
+
         updated_result["scoring_metadata"] = {
             "formula": (
                 "0.90 * normalized_ml_rank + "
                 "0.10 * workload_suitability"
             ),
-            "note": "No recommendations were supplied by the ML recommender."
+            "recency_evidence_policy": (
+                "Global recency is explanatory evidence only "
+                "and is not added again to the final score."
+            ),
+            "note": (
+                "No recommendations were supplied by the ML recommender."
+            )
         }
+
         return updated_result
 
     workload = workload or {}
@@ -230,6 +312,7 @@ def apply_intelligent_scoring(
     ml_scores = []
     seen_developers = set()
 
+    # Validate and prepare recommendations.
     for original in recommendations:
 
         if not isinstance(original, Mapping):
@@ -284,6 +367,7 @@ def apply_intelligent_scoring(
 
         prepared.append(item)
 
+    # Normalize Member 2 ML margins within the candidate set.
     normalized_scores = _normalise_model_margins(ml_scores)
 
     for item, ml_rank_score in zip(prepared, normalized_scores):
@@ -299,6 +383,7 @@ def apply_intelligent_scoring(
         ) = _workload_signal(workload.get(developer_id))
 
         # Final suitability score.
+        # Global recency is deliberately not added here.
         final_score = (
             MODEL_WEIGHT * ml_rank_score
             + WORKLOAD_WEIGHT * workload_score
@@ -306,11 +391,17 @@ def apply_intelligent_scoring(
 
         evidence = item["evidence"]
 
+        # Attach Member 3 global recency evidence.
+        _add_global_recency_evidence(evidence)
+
+        # Attach workload evidence.
         evidence["workload_assignment_count"] = assignment_count
         evidence["workload_score"] = float(workload_score)
+
         evidence["workload_evidence_available"] = bool(
             workload_available
         )
+
         evidence["workload_evidence_status"] = workload_status
 
         # Preserve Member 2's original raw ML margin.
@@ -322,6 +413,7 @@ def apply_intelligent_scoring(
         # Compatibility with the existing confidence module.
         item["relevance_score"] = float(final_score)
 
+        # Explainable scoring components.
         item["scoring_components"] = {
             "normalized_ml_rank": float(ml_rank_score),
             "workload_suitability": float(workload_score),
@@ -329,7 +421,8 @@ def apply_intelligent_scoring(
             "weights": {
                 "ml_rank": MODEL_WEIGHT,
                 "workload": WORKLOAD_WEIGHT
-            }
+            },
+            "recency_included_in_final_score": False
         }
 
     # Higher final score first.
@@ -342,6 +435,7 @@ def apply_intelligent_scoring(
         )
     )
 
+    # Return Top-K recommendations.
     final_recommendations = []
 
     for rank, item in enumerate(prepared[:top_k], start=1):
@@ -369,10 +463,17 @@ def apply_intelligent_scoring(
             "Neutral score 0.50 when workload evidence "
             "is unavailable."
         ),
+        "recency_evidence_policy": (
+            "Member 3 global recency is exposed separately "
+            "for explainability and is not added again to "
+            "the final ranking score."
+        ),
+        "recency_half_life_days": DEFAULT_HALF_LIFE_DAYS,
         "double_counting_policy": (
-            "Expertise, recency and similar-bug signals "
-            "are retained from Member 2's model and are "
-            "not added a second time."
+            "Expertise, global recency, component recency "
+            "and similar-bug signals are retained from "
+            "Member 2's ML model and are not added a second "
+            "time to the final score."
         ),
         "prediction_timestamp": bug.get(
             "prediction_timestamp",
